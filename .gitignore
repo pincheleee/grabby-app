@@ -27,3 +27,26 @@ bin/
 .DS_Store
 ._*
 *.swp
+
+# --- Secrets: never commit (added 2026-11-29) ---
+# env / secrets files, incl. iCloud duplicates like ".env 2" and ".dev 2.vars"
+.env
+.env*
+!.env.example
+!.env.sample
+!.env.template
+.dev*.vars
+*.dev.vars
+# keys and credential files
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials*.json
+client_secret*.json
+service-account*.json
+token.json
+token [0-9]*.json
+.netrc
