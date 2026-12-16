@@ -87,7 +87,7 @@ actor YTDLPService {
     ]
 
     nonisolated static func buildInfoArgs(url: String, cookieBrowser: String) -> [String] {
-        var args = ["--dump-json", "--no-download"]
+        var args = ["--dump-json", "--no-download", "--no-playlist"]
         if !cookieBrowser.isEmpty {
             args += ["--cookies-from-browser", cookieBrowser]
         }
@@ -110,14 +110,21 @@ actor YTDLPService {
         quality: VideoQuality,
         cookieBrowser: String,
         downloadDir: String,
-        ffmpegDir: String
+        ffmpegDir: String,
+        genre: String = "",
+        genreFolder: Bool = false
     ) -> [String] {
+        let cleanGenre = sanitizeGenre(genre)
+        let template = (genreFolder && !cleanGenre.isEmpty)
+            ? "\(cleanGenre.replacingOccurrences(of: "/", with: "-"))/%(title)s.%(ext)s"
+            : "%(title)s.%(ext)s"
         var args = [
             "--newline", "--progress",
+            "--no-playlist",
             "--restrict-filenames",
             "--paths", downloadDir,
             "--print", "after_move:\(finalPathPrefix)%(filepath)s",
-            "-o", "%(title)s.%(ext)s",
+            "-o", template,
         ]
 
         if !ffmpegDir.isEmpty {
@@ -135,7 +142,20 @@ actor YTDLPService {
             args += [
                 "--embed-metadata",
                 "--parse-metadata", "title:(?P<artist>.+?)\\s+[-\u{2013}\u{2014}]\\s+(?P<title>.+)",
+                // Tidy the title: drop "(Official Video)" style brackets and "| Album" suffixes,
+                // then collapse repeated spaces.
+                "--replace-in-metadata", "title",
+                "(?i)\\s*[\\(\\[][^\\)\\]]*(official|oficial|video|audio|visuali[sz]er|lyrics?)[^\\)\\]]*[\\)\\]]", "",
+                "--replace-in-metadata", "title", "\\s+[|\u{FF5C}]\\s+.*$", "",
+                "--replace-in-metadata", "title,artist", "\\s{2,}", " ",
+                "--embed-thumbnail", "--convert-thumbnails", "jpg",
             ]
+            // Genre: only what the user typed. YouTube's own category ("Music") is never written.
+            if cleanGenre.isEmpty {
+                args += ["--replace-in-metadata", "genre", "^Music$", ""]
+            } else {
+                args += ["--parse-metadata", "\(cleanGenre):%(genre)s"]
+            }
         } else {
             let fmtArg: [String]
             switch quality {
@@ -154,6 +174,33 @@ actor YTDLPService {
 
         args += ["--", url]
         return args
+    }
+
+    /// Keep genre text safe to use inside a yt-dlp field template and a folder name.
+    nonisolated static func sanitizeGenre(_ raw: String) -> String {
+        let banned = CharacterSet(charactersIn: ":%\\\n\r\t")
+        return raw.unicodeScalars.filter { !banned.contains($0) }
+            .map(String.init).joined().trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The video id for a YouTube link, used to spot duplicates. Nil for other sites.
+    nonisolated static func videoID(from urlString: String) -> String? {
+        guard let comps = URLComponents(string: urlString), let host = comps.host?.lowercased() else { return nil }
+        if host.hasSuffix("youtu.be") {
+            let id = comps.path.split(separator: "/").first.map(String.init)
+            return (id?.isEmpty ?? true) ? nil : id
+        }
+        guard host.hasSuffix("youtube.com") else { return nil }
+        if let v = comps.queryItems?.first(where: { $0.name == "v" })?.value, !v.isEmpty { return v }
+        let parts = comps.path.split(separator: "/").map(String.init)
+        if parts.count >= 2, ["shorts", "embed", "live"].contains(parts[0]) { return parts[1] }
+        return nil
+    }
+
+    /// True when a link points at a single video even if it also carries a list= parameter.
+    nonisolated static func isPlaylistOnlyLink(_ urlString: String) -> Bool {
+        let hasList = urlString.contains("list=") || urlString.contains("/playlist?")
+        return hasList && videoID(from: urlString) == nil
     }
 
     nonisolated static func parseOutputLine(_ rawLine: String) -> ParsedYTDLPLine? {
@@ -357,14 +404,25 @@ actor YTDLPService {
 
         let execPath = ytdlpPath()
         let env = enhancedEnv()
+        let tagOptions = Self.loadTagOptions()
         let args = Self.buildDownloadArgs(
             url: job.url,
             format: format,
             quality: quality,
             cookieBrowser: cookieBrowser,
             downloadDir: dir,
-            ffmpegDir: ffmpegDir()
+            ffmpegDir: ffmpegDir(),
+            genre: tagOptions.genre,
+            genreFolder: tagOptions.genreFolder
         )
+
+        guard !ffmpegDir().isEmpty else {
+            await MainActor.run {
+                job.status = .error
+                job.error = "ffmpeg is missing, so audio and merged video can't be made. Install it with: brew install ffmpeg"
+            }
+            return
+        }
 
         guard !execPath.isEmpty else {
             await MainActor.run {
@@ -616,4 +674,164 @@ enum GrabbyError: LocalizedError {
         case .general(let msg): return msg
         }
     }
+}
+
+// MARK: - Tag options, ID3 upgrade and optional audio identification
+
+struct TagOptions {
+    var genre = ""
+    var genreFolder = false
+    var identifyAudio = false
+}
+
+struct IdentifyResult {
+    let status: String      // CONFIRMED, REVIEW, NOT IDENTIFIED, LOOKUP ERROR, UNAVAILABLE
+    let artist: String
+    let title: String
+}
+
+extension YTDLPService {
+    nonisolated static func prefsFileURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Grabby/prefs.json")
+    }
+
+    nonisolated static func loadTagOptions() -> TagOptions {
+        guard let data = try? Data(contentsOf: prefsFileURL()),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return TagOptions() }
+        return TagOptions(
+            genre: json["genre"] as? String ?? "",
+            genreFolder: json["genre_folder"] as? Bool ?? false,
+            identifyAudio: json["identify_audio"] as? Bool ?? false
+        )
+    }
+
+    /// ffmpeg writes ID3v2.3 when it embeds a cover. Rewrite the tags as v2.4 without touching the audio.
+    nonisolated static func upgradeToID3v24(path: String, clearGenre: Bool = false) -> Bool {
+        let ffmpeg = resolveFFmpeg()
+        guard ffmpeg.isAvailable, path.lowercased().hasSuffix(".mp3") else { return false }
+        let tmp = path + ".v24.mp3"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ffmpeg.path)
+        p.arguments = ["-y", "-loglevel", "error", "-i", path, "-map", "0", "-c", "copy",
+                       "-map_metadata", "0", "-id3v2_version", "4", "-write_id3v1", "0"]
+            + (clearGenre ? ["-metadata", "genre="] : []) + [tmp]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        guard p.terminationStatus == 0,
+              let size = (try? FileManager.default.attributesOfItem(atPath: tmp))?[.size] as? Int64, size > 0 else {
+            try? FileManager.default.removeItem(atPath: tmp)
+            return false
+        }
+        do {
+            _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: tmp))
+            return true
+        } catch {
+            try? FileManager.default.removeItem(atPath: tmp)
+            return false
+        }
+    }
+
+    nonisolated static func identifyScriptURL() -> URL {
+        managedToolsDir().appendingPathComponent("grabby_identify.py")
+    }
+
+    /// Optional: look the song up by its audio and fill artist/title only when the lookup and the
+    /// existing title agree. Anything doubtful goes to review.csv. Needs `uv` (brew install uv).
+    nonisolated static func identifyByAudio(path: String) -> IdentifyResult {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let uvCandidates = ["\(home)/.local/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv"]
+        guard let uv = uvCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return IdentifyResult(status: "UNAVAILABLE", artist: "", title: "")
+        }
+        do {
+            try FileManager.default.createDirectory(at: managedToolsDir(), withIntermediateDirectories: true)
+            try identifyScript.write(to: identifyScriptURL(), atomically: true, encoding: .utf8)
+        } catch {
+            return IdentifyResult(status: "UNAVAILABLE", artist: "", title: "")
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: uv)
+        p.arguments = ["run", "--no-project", "--python", "3.12", "--with", "mutagen", "--with", "shazamio",
+                       "python3", identifyScriptURL().path, path,
+                       managedToolsDir().deletingLastPathComponent().appendingPathComponent("review.csv").path]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return IdentifyResult(status: "UNAVAILABLE", artist: "", title: "") }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let last = String(data: data, encoding: .utf8)?
+            .split(separator: "\n").last.map(String.init) ?? ""
+        guard let d = last.data(using: .utf8),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: String] else {
+            return IdentifyResult(status: "LOOKUP ERROR", artist: "", title: "")
+        }
+        return IdentifyResult(status: j["status"] ?? "LOOKUP ERROR", artist: j["artist"] ?? "", title: j["title"] ?? "")
+    }
+
+    private static let identifyScript = #"""
+import sys, os, re, csv, json, asyncio, unicodedata, hashlib
+from mutagen.id3 import ID3, TPE1, TIT2, ID3NoHeaderError
+
+path, review = sys.argv[1], sys.argv[2]
+
+def words(x):
+    x = unicodedata.normalize('NFKD', x or '')
+    x = ''.join(c for c in x if not unicodedata.combining(c)).lower()
+    x = re.sub(r'[\(\[].*?[\)\]]', ' ', x)
+    return set(re.findall(r'\w+', x)) - {'the', 'a', 'feat', 'ft', 'official', 'video', 'audio'}
+
+def covered(a, b):
+    return bool(words(a)) and len(words(a) & words(b)) / len(words(a)) >= 0.75
+
+def audio_hash(p):
+    x = open(p, 'rb').read()
+    if x[:3] == b'ID3':
+        x = x[10 + ((x[6] << 21) | (x[7] << 14) | (x[8] << 7) | x[9]):]
+    return hashlib.sha256(x.lstrip(b'\0')).hexdigest()
+
+def out(status, artist='', title=''):
+    print(json.dumps({'status': status, 'artist': artist, 'title': title}))
+
+try:
+    tags = ID3(path)
+except ID3NoHeaderError:
+    tags = ID3()
+cur_artist = str(tags['TPE1'].text[0]) if 'TPE1' in tags else ''
+cur_title = str(tags['TIT2'].text[0]) if 'TIT2' in tags else os.path.splitext(os.path.basename(path))[0]
+name = f'{cur_artist} {cur_title}'.strip()
+
+async def lookup():
+    from shazamio import Shazam
+    return (await asyncio.wait_for(Shazam().recognize(path), 60)).get('track')
+
+try:
+    tr = asyncio.run(lookup())
+except Exception:
+    out('LOOKUP ERROR'); sys.exit(0)
+
+def log(status, a, t):
+    new = not os.path.exists(review)
+    with open(review, 'a', newline='') as f:
+        w = csv.writer(f)
+        if new: w.writerow(['file', 'status', 'current_artist', 'current_title', 'audio_artist', 'audio_title'])
+        w.writerow([path, status, cur_artist, cur_title, a, t])
+
+if not tr:
+    log('NOT IDENTIFIED', '', ''); out('NOT IDENTIFIED'); sys.exit(0)
+aa, at = tr.get('subtitle', ''), tr.get('title', '')
+if covered(at, name) and bool(words(aa) & words(name)):
+    before = audio_hash(path)
+    tags.setall('TPE1', [TPE1(encoding=3, text=aa)])
+    tags.setall('TIT2', [TIT2(encoding=3, text=at)])
+    tags.save(path, v2_version=4)
+    if audio_hash(path) != before:
+        log('INTEGRITY FAILED', aa, at); out('LOOKUP ERROR'); sys.exit(0)
+    out('CONFIRMED', aa, at)
+else:
+    log('REVIEW', aa, at); out('REVIEW', aa, at)
+"""#
 }

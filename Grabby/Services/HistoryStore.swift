@@ -118,6 +118,27 @@ class HistoryStore: ObservableObject {
         }
     }
 
+    /// If this video was downloaded before and the file is still there, return that file's path.
+    nonisolated func existingDownload(for url: String) -> String? {
+        guard let id = YTDLPService.videoID(from: url) else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 3000)
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT url, filename FROM history WHERE url LIKE ?", -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, ("%" + id + "%" as NSString).utf8String, -1, SQLITE_TRANSIENT)
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let u = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            let f = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+            if YTDLPService.videoID(from: u) == id, !f.isEmpty, FileManager.default.fileExists(atPath: f) {
+                return f
+            }
+        }
+        return nil
+    }
+
     func clearAll() {
         guard dbIsOpen else { return }
         sqlite3_exec(db, "DELETE FROM history", nil, nil, nil)

@@ -189,6 +189,9 @@ struct QueueItemCard: View {
                     Text(job.error)
                         .foregroundStyle(.red)
                 }
+                if !job.note.isEmpty {
+                    Text(job.note)
+                }
             }
             .font(.system(size: 12, design: .monospaced))
             .foregroundStyle(.secondary)

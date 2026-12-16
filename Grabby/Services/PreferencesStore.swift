@@ -8,6 +8,9 @@ class PreferencesStore: ObservableObject {
     @Published var audioFormat: DownloadFormat = .mp3
     @Published var cookieBrowser: String = ""
     @Published var downloadDir: String = ""
+    @Published var genre: String = ""
+    @Published var genreFolder: Bool = false
+    @Published var identifyAudio: Bool = false
 
     private let prefsURL: URL
 
@@ -35,6 +38,9 @@ class PreferencesStore: ObservableObject {
         if let af = json["audio_format"] as? String, let afmt = DownloadFormat(rawValue: af) { audioFormat = afmt }
         if let cb = json["cookie_browser"] as? String { cookieBrowser = cb }
         if let dd = json["download_dir"] as? String, !dd.isEmpty { downloadDir = dd }
+        if let g = json["genre"] as? String { genre = g }
+        if let gf = json["genre_folder"] as? Bool { genreFolder = gf }
+        if let ia = json["identify_audio"] as? Bool { identifyAudio = ia }
     }
 
     func save() {
@@ -44,6 +50,9 @@ class PreferencesStore: ObservableObject {
             "audio_format": audioFormat.rawValue,
             "cookie_browser": cookieBrowser,
             "download_dir": downloadDir,
+            "genre": genre,
+            "genre_folder": genreFolder,
+            "identify_audio": identifyAudio,
         ]
         if let data = try? JSONSerialization.data(withJSONObject: json, options: .prettyPrinted) {
             try? data.write(to: prefsURL)

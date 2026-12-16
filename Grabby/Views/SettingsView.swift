@@ -65,6 +65,16 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Tags (audio downloads)") {
+                TextField("Genre (optional)", text: $prefs.genre)
+                    .textFieldStyle(.roundedBorder)
+                Toggle("Save into a folder named after the genre", isOn: $prefs.genreFolder)
+                Toggle("Identify songs by audio (needs uv; sends a short audio fingerprint to Shazam)", isOn: $prefs.identifyAudio)
+                Text("Artist and title come from the video title when it looks like \"Artist - Title\". Doubtful audio matches are saved to review.csv in the Grabby support folder.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Dependencies") {
                 if isRefreshingDependencies && dependencyStatus == nil {
                     ProgressView("Checking dependencies...")
@@ -114,7 +124,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 460)
+        .frame(width: 520, height: 600)
         .task {
             await refreshDependencyStatus()
         }
@@ -123,6 +133,9 @@ struct SettingsView: View {
         .onChange(of: prefs.audioFormat) { _, _ in prefs.save() }
         .onChange(of: prefs.cookieBrowser) { _, _ in prefs.save() }
         .onChange(of: prefs.downloadDir) { _, _ in prefs.save() }
+        .onChange(of: prefs.genre) { _, _ in prefs.save() }
+        .onChange(of: prefs.genreFolder) { _, _ in prefs.save() }
+        .onChange(of: prefs.identifyAudio) { _, _ in prefs.save() }
     }
 
     private func dependencyRow(title: String, status: BinaryStatus) -> some View {

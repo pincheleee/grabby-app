@@ -57,6 +57,7 @@ class DownloadJob: ObservableObject, Identifiable {
     @Published var filename: String = ""
     @Published var error: String = ""
     @Published var filesizeStr: String = ""
+    @Published var note: String = ""
 
     var process: Process?
     let createdAt: Date

@@ -14,6 +14,7 @@ struct GrabbyApp: App {
                 .environmentObject(historyStore)
                 .environmentObject(prefsStore)
                 .frame(minWidth: 520, minHeight: 640)
+                .task { downloadManager.resumeSavedQueue() }
                 .onDrop(of: [.url, .text], isTargeted: nil) { providers in
                     handleDrop(providers)
                 }
