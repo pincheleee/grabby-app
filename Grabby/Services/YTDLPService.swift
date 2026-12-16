@@ -130,6 +130,12 @@ actor YTDLPService {
 
         if format.isAudio {
             args += ["-x", "--audio-format", format.rawValue, "--audio-quality", "0"]
+            // Write tags: split "Artist - Title" titles into artist and title. If a title
+            // doesn't match, yt-dlp only warns and keeps the full title.
+            args += [
+                "--embed-metadata",
+                "--parse-metadata", "title:(?P<artist>.+?)\\s+[-\u{2013}\u{2014}]\\s+(?P<title>.+)",
+            ]
         } else {
             let fmtArg: [String]
             switch quality {
