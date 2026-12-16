@@ -94,6 +94,7 @@ class DownloadManager: ObservableObject {
     /// MP3 only: rewrite tags as ID3v2.4, then optionally identify the song by its audio.
     private func finishAudio(job: DownloadJob, format: DownloadFormat) async {
         guard format == .mp3, !job.filename.isEmpty else { return }
+        job.note = "Finishing tags..."
         let path = job.filename
         let options = YTDLPService.loadTagOptions()
         let wantID = options.identifyAudio

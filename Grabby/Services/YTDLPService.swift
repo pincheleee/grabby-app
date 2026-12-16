@@ -154,7 +154,8 @@ actor YTDLPService {
             if cleanGenre.isEmpty {
                 args += ["--replace-in-metadata", "genre", "^Music$", ""]
             } else {
-                args += ["--parse-metadata", "\(cleanGenre):%(genre)s"]
+                // "%(id).0s" is empty text: it makes yt-dlp read the left side as literal text, not a field name.
+                args += ["--parse-metadata", "\(cleanGenre)%(id).0s:%(genre)s"]
             }
         } else {
             let fmtArg: [String]
@@ -277,8 +278,10 @@ actor YTDLPService {
     nonisolated static func resolveYTDLP() -> BinaryStatus {
         resolveBinary(name: "yt-dlp", candidates: [
             (.managed, managedYTDLPPath()),
-            (.bundled, bundledBinaryPath(named: "yt-dlp")),
+            // A maintained Homebrew copy beats the one shipped in the app, which goes stale
+            // and then gets 403 errors from YouTube.
             (.homebrew, homebrewBinaryPath(named: "yt-dlp")),
+            (.bundled, bundledBinaryPath(named: "yt-dlp")),
         ])
     }
 
@@ -805,8 +808,16 @@ cur_title = str(tags['TIT2'].text[0]) if 'TIT2' in tags else os.path.splitext(os
 name = f'{cur_artist} {cur_title}'.strip()
 
 async def lookup():
+    # The service stalls for a few minutes at a time; the same file works once it recovers.
     from shazamio import Shazam
-    return (await asyncio.wait_for(Shazam().recognize(path), 60)).get('track')
+    last = None
+    for pause in (0, 30, 150):
+        if pause: await asyncio.sleep(pause)
+        try:
+            return (await asyncio.wait_for(Shazam().recognize(path), 40)).get('track')
+        except Exception as e:
+            last = e
+    raise last
 
 try:
     tr = asyncio.run(lookup())

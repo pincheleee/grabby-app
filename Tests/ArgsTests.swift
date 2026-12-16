@@ -16,7 +16,7 @@ check(audio.last == "https://youtu.be/x" && audio.dropLast().last == "--", "url 
 let tagged = YTDLPService.buildDownloadArgs(url: "https://youtu.be/x", format: .mp3, quality: .best,
                                             cookieBrowser: "", downloadDir: "/tmp/d", ffmpegDir: "",
                                             genre: "Funk:%(x)s", genreFolder: true)
-check(tagged.contains("Funk(x)s:%(genre)s") || tagged.contains(where: { $0.hasSuffix(":%(genre)s") }), "genre rule present")
+check(tagged.contains("Funk(x)s%(id).0s:%(genre)s"), "genre is written as literal text, not a field name")
 check(!tagged.contains("Funk:%(x)s:%(genre)s"), "genre text is sanitised")
 check(tagged.contains(where: { $0.hasPrefix("Funk") && $0.hasSuffix("/%(title)s.%(ext)s") }), "genre folder in output template")
 check(YTDLPService.sanitizeGenre("  Hip-Hop/R&B: ") == "Hip-Hop/R&B", "sanitizeGenre strips colons and trims")
